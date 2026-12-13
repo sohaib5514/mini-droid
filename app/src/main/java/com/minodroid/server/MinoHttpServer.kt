@@ -25,6 +25,15 @@ class MinoHttpServer(port: Int, private val accessToken: String) : NanoHTTPD(por
                 "text/plain; charset=utf-8",
                 "MINO DROID SERVER AUTHENTICATED"
             )
+            "/diagnostics" -> newFixedLengthResponse(
+                Response.Status.OK,
+                "text/plain; charset=utf-8",
+                "capture=${MinoCaptureService.captureState}\n" +
+                    "frames=${MinoCaptureService.capturedFrames}\n" +
+                    "lastFrameBytes=${MinoCaptureService.lastFrameBytes}\n" +
+                    "lastError=${MinoCaptureService.lastError}\n" +
+                    "frameReady=${latestFrame != null}"
+            )
             "/frame" -> {
                 val frame = latestFrame
                 if (frame == null) {
@@ -52,7 +61,7 @@ class MinoHttpServer(port: Int, private val accessToken: String) : NanoHTTPD(por
                     )
                 }
             }
-            else -> newFixedLengthResponse(Response.Status.NOT_FOUND, "text/plain", "Routes: /status /frame /touch")
+            else -> newFixedLengthResponse(Response.Status.NOT_FOUND, "text/plain", "Routes: /status /diagnostics /frame /touch")
         }
     }
 

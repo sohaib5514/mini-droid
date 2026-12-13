@@ -1,39 +1,57 @@
-# MINO DROID 1.0 — Serveur local sécurisé
+# MINO DROID 1.2 — serveur direct Note9 → ESP32
 
-Cette version est un premier serveur de test pour le Samsung Galaxy Note9 (Android 10) et l'ESP32 Yellow Display.
+Cette version conserve la capture Android MediaProjection et le serveur HTTP local. Elle corrige la conversion des images : les pixels RGBA sont maintenant lus ligne par ligne en tenant compte de `rowStride` et `pixelStride`, au lieu de supposer que le buffer contient le padding complet de toutes les lignes. Cela évite une erreur de copie du buffer qui pouvait empêcher la génération des JPEG.
 
-## Compilation GitHub Actions
+> Important : RustDesk n'est pas intégré dans cette version. Son moteur est un projet distinct et ne peut pas être remplacé par une simple dépendance Gradle. Cette version utilise l'autorisation officielle de capture d'écran Android.
 
-1. Décompresse cette archive.
-2. Dans le dépôt GitHub `mini-droid`, remplace les fichiers existants par ceux de cette archive, en conservant exactement les chemins et dossiers, notamment `.github/workflows`.
-3. Valide les modifications (Commit changes).
-4. Ouvre l'onglet Actions et attends le workflow vert.
-5. Dans l'exécution, télécharge l'artefact `MINO-DROID-final`, puis extrais `app-debug.apk`.
+## Construire l'APK avec GitHub Actions
 
-## Sur le Note9
+1. Décompresse l'archive.
+2. Dans le dépôt GitHub `sohaib5514/mini-droid`, remplace les fichiers du dépôt par ceux de cette archive, en conservant les dossiers cachés comme `.github`.
+3. Fais un commit sur la branche `main`.
+4. Ouvre **Actions** et attends que `MINO DROID V2` soit terminé en vert.
+5. Télécharge l'artefact `MINO-DROID-V2`, puis récupère `app-debug.apk`.
 
-1. Installe l'APK.
+## Installation sur le Note9
+
+1. Installe l'APK (version 1.2). Si Android refuse une mise à jour à cause de la signature, désinstalle l'ancienne version puis installe la nouvelle. La désinstallation peut effacer le token enregistré.
 2. Ouvre MINO DROID Server.
-3. Appuie sur « Demarrer la capture d'ecran » et accepte l'autorisation Android.
-4. Appuie sur « Activer le controle tactile », puis active le service MINO DROID dans Accessibilite.
-5. L'application affiche une cle privee aleatoire. Garde-la secrete : l'ESP32 devra l'envoyer dans l'en-tete HTTP `X-Mino-Token`.
+3. Note le token affiché dans l'application.
+4. Appuie sur **Démarrer la capture d'écran** et accepte la fenêtre Android de partage d'écran.
+5. Garde l'application ouverte pendant le test.
+6. Active **MINO DROID** dans les paramètres Accessibilité pour autoriser les taps venant de l'ESP32.
 
-## API locale
+## Vérifier la capture
 
-Toutes les routes sauf `/health` exigent l'en-tete `X-Mino-Token` :
+Depuis PowerShell sur le même Wi-Fi, remplace l'adresse IP et le token par ceux affichés/configurés actuellement :
+
+```powershell
+$token = Read-Host "Token MINO DROID"
+Invoke-WebRequest "http://IP_DU_NOTE9:8080/diagnostics" -Headers @{"X-Mino-Token"=$token} -UseBasicParsing
+```
+
+Valeurs attendues après une capture fonctionnelle : `capture=RUNNING`, `frames` supérieur à zéro, `frameReady=True`.
+
+Pour récupérer une image :
+
+```powershell
+Invoke-WebRequest "http://IP_DU_NOTE9:8080/frame" -Headers @{"X-Mino-Token"=$token} -UseBasicParsing -OutFile "$env:TEMP\mino-frame.jpg"
+```
+
+## API
+
+Toutes les routes sauf `/health` exigent l'en-tête `X-Mino-Token` :
 - `GET /health` : test simple du serveur.
-- `GET /status` : etat authentifie.
-- `GET /frame` : derniere image JPEG.
-- `GET /touch?x=160&y=120` : demande un tap.
+- `GET /status` : test d'authentification.
+- `GET /diagnostics` : état de capture, nombre d'images, taille de la dernière image et dernière erreur.
+- `GET /frame` : dernière image JPEG (320 × 240).
+- `GET /touch?x=160&y=120` : demande un tap via le service Accessibilité.
 
-Sur le reseau actuel, l'ancienne adresse connue du Note9 etait `192.168.3.117`, mais elle peut changer. Verifie l'adresse Wi-Fi actuelle du telephone.
+## Sécurité et limites
 
-## Securite et limites
-
-- Cette version ajoute une cle aleatoire et protege la capture et les commandes tactiles.
-- Le serveur n'utilise pas HTTPS : utilise-le uniquement sur un Wi-Fi de confiance.
-- Ne redirige pas le port 8080 sur Internet et n'expose pas ce serveur directement au reseau public.
-- La cle change a chaque lancement de l'application. Il faudra la recopier dans la configuration ESP32.
-- La capture d'ecran exige l'autorisation Android et le service Accessibilite doit etre active pour les taps.
-- L'application doit rester ouverte au premier plan pour ce prototype.
-- Le client ESP32 final n'est pas inclus dans cette version.
+- Capture d'écran Android soumise à une autorisation explicite à chaque nouvelle session.
+- Les taps exigent l'activation du service Accessibilité MINO DROID.
+- Le serveur utilise HTTP sans chiffrement : reste sur un réseau Wi-Fi de confiance. Ne redirige pas le port 8080 vers Internet.
+- Pour un accès hors du domicile, utiliser un VPN privé (par exemple WireGuard/Tailscale), pas une exposition directe du port.
+- Le client ESP32 n'est pas inclus dans cette archive ; il doit utiliser le même token et les routes ci-dessus.
+- La compilation GitHub Actions doit réussir et l'APK doit être testé sur le Note9 : aucune compilation distante ni validation sur appareil n'a été effectuée lors de la préparation de cette archive.
