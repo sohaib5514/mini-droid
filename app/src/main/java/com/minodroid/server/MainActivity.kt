@@ -37,12 +37,14 @@ class MainActivity : ComponentActivity() {
 
     private lateinit var accessToken: String
 
+    // Demande d'autorisation de capture d'écran
     private val projectionLauncher =
         registerForActivityResult(
             ActivityResultContracts.StartActivityForResult()
         ) { result ->
 
             if (result.resultCode == RESULT_OK && result.data != null) {
+
                 val manager = getSystemService(
                     Context.MEDIA_PROJECTION_SERVICE
                 ) as MediaProjectionManager
@@ -62,7 +64,8 @@ class MainActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
 
-        accessToken = createAccessToken()
+        // TOKEN PERMANENT : charge la clé sauvegardée
+        accessToken = getOrCreateAccessToken()
 
         statusText = TextView(this).apply {
             textSize = 16f
@@ -107,6 +110,7 @@ class MainActivity : ComponentActivity() {
 
         setContentView(layout)
 
+        // Démarrage du serveur avec le token permanent
         try {
             httpServer = MinoHttpServer(8080, accessToken)
             httpServer!!.start()
@@ -119,20 +123,51 @@ class MainActivity : ComponentActivity() {
         }
     }
 
-    // CLE ALEATOIRE DE 8 CARACTERES
-    private fun createAccessToken(): String {
+    // GENERATION ET SAUVEGARDE DU TOKEN PERMANENT
+    private fun getOrCreateAccessToken(): String {
 
+        val prefs = getSharedPreferences(
+            "mino_security",
+            Context.MODE_PRIVATE
+        )
+
+        // Récupération de l'ancien token
+        val savedToken = prefs.getString(
+            "access_token",
+            null
+        )
+
+        if (!savedToken.isNullOrBlank()) {
+            return savedToken
+        }
+
+        // Création uniquement lors de la première utilisation
         val alphabet = "ABCDEFGHJKLMNPQRSTUVWXYZ23456789"
         val random = SecureRandom()
 
-        return buildString {
+        val newToken = buildString {
             repeat(8) {
                 append(alphabet[random.nextInt(alphabet.length)])
             }
         }
+
+        // Sauvegarde permanente
+        val saved = prefs.edit()
+            .putString("access_token", newToken)
+            .commit()
+
+        if (!saved) {
+            throw IllegalStateException(
+                "Impossible de sauvegarder le token MINO DROID."
+            )
+        }
+
+        return newToken
     }
 
+    // DEMANDE DE CAPTURE
     private fun requestCapture() {
+
         val manager = getSystemService(
             Context.MEDIA_PROJECTION_SERVICE
         ) as MediaProjectionManager
@@ -142,6 +177,7 @@ class MainActivity : ComponentActivity() {
         )
     }
 
+    // DEMARRAGE DE LA CAPTURE
     private fun startCapture() {
 
         val metrics = android.util.DisplayMetrics()
@@ -160,7 +196,9 @@ class MainActivity : ComponentActivity() {
             2
         )
 
-        imageThread = HandlerThread("MinoFrameCapture").also {
+        imageThread = HandlerThread(
+            "MinoFrameCapture"
+        ).also {
             it.start()
         }
 
@@ -169,6 +207,8 @@ class MainActivity : ComponentActivity() {
         imageReader!!.setOnImageAvailableListener({ reader ->
 
             var image: Image? = null
+            var paddedBitmap: Bitmap? = null
+            var bitmap: Bitmap? = null
 
             try {
                 image = reader.acquireLatestImage()
@@ -180,9 +220,10 @@ class MainActivity : ComponentActivity() {
 
                     val pixelStride = plane.pixelStride
                     val rowStride = plane.rowStride
-                    val rowPadding = rowStride - pixelStride * width
+                    val rowPadding =
+                        rowStride - pixelStride * width
 
-                    val paddedBitmap = Bitmap.createBitmap(
+                    paddedBitmap = Bitmap.createBitmap(
                         width + rowPadding / pixelStride,
                         height,
                         Bitmap.Config.ARGB_8888
@@ -191,7 +232,7 @@ class MainActivity : ComponentActivity() {
                     buffer.rewind()
                     paddedBitmap.copyPixelsFromBuffer(buffer)
 
-                    val bitmap = Bitmap.createBitmap(
+                    bitmap = Bitmap.createBitmap(
                         paddedBitmap,
                         0,
                         0,
@@ -207,14 +248,23 @@ class MainActivity : ComponentActivity() {
                         output
                     )
 
-                    MinoHttpServer.latestFrame = output.toByteArray()
-
-                    paddedBitmap.recycle()
-                    bitmap.recycle()
+                    // Publication de la dernière image
+                    MinoHttpServer.latestFrame =
+                        output.toByteArray()
                 }
 
-            } catch (_: Exception) {
+            } catch (e: Exception) {
+
+                android.util.Log.e(
+                    "MINO_DROID",
+                    "Erreur capture image",
+                    e
+                )
+
             } finally {
+
+                bitmap?.recycle()
+                paddedBitmap?.recycle()
                 image?.close()
             }
 
@@ -222,11 +272,18 @@ class MainActivity : ComponentActivity() {
 
         projection?.registerCallback(
             object : MediaProjection.Callback() {
+
                 override fun onStop() {
-                    statusText.text = "Capture arretee."
+
+                    runOnUiThread {
+                        statusText.text = "Capture arretee."
+                    }
+
                     virtualDisplay?.release()
                     virtualDisplay = null
+                    MinoHttpServer.latestFrame = null
                 }
+
             },
             imageHandler
         )
@@ -246,13 +303,24 @@ class MainActivity : ComponentActivity() {
             "Capture active. Serveur local : port 8080."
     }
 
+    // FERMETURE PROPRE
     override fun onDestroy() {
 
         virtualDisplay?.release()
+        virtualDisplay = null
+
         imageReader?.close()
+        imageReader = null
+
         projection?.stop()
+        projection = null
+
         httpServer?.stop()
+        httpServer = null
+
         imageThread?.quitSafely()
+        imageThread = null
+        imageHandler = null
 
         super.onDestroy()
     }
