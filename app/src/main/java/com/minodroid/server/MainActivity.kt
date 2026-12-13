@@ -4,6 +4,7 @@ package com.minodroid.server
 import androidx.activity.ComponentActivity
 import androidx.activity.result.contract.ActivityResultContracts
 import android.content.Context
+import android.content.Intent
 import android.media.Image
 import android.media.ImageReader
 import android.media.projection.MediaProjection
@@ -20,7 +21,6 @@ import android.widget.TextView
 import android.graphics.Bitmap
 import android.graphics.PixelFormat
 import java.io.ByteArrayOutputStream
-import java.nio.ByteBuffer
 import java.security.SecureRandom
 
 class MainActivity : ComponentActivity() {
@@ -32,19 +32,27 @@ class MainActivity : ComponentActivity() {
     private var virtualDisplay: VirtualDisplay? = null
     private var imageReader: ImageReader? = null
     private var httpServer: MinoHttpServer? = null
+
     private var imageThread: HandlerThread? = null
     private var imageHandler: Handler? = null
 
     private lateinit var accessToken: String
 
-    // Demande d'autorisation de capture d'écran
+    private var frameCount = 0
+
     private val projectionLauncher =
         registerForActivityResult(
             ActivityResultContracts.StartActivityForResult()
         ) { result ->
 
-            if (result.resultCode == RESULT_OK && result.data != null) {
+            if (result.resultCode != RESULT_OK || result.data == null) {
+                statusText.text = "Autorisation de capture refusee."
+                return@registerForActivityResult
+            }
 
+            statusText.text = "Autorisation acceptee. Initialisation..."
+
+            try {
                 val manager = getSystemService(
                     Context.MEDIA_PROJECTION_SERVICE
                 ) as MediaProjectionManager
@@ -54,22 +62,27 @@ class MainActivity : ComponentActivity() {
                     result.data!!
                 )
 
+                if (projection == null) {
+                    statusText.text = "ERREUR : MediaProjection null."
+                    return@registerForActivityResult
+                }
+
                 startCapture()
 
-            } else {
-                statusText.text = "Capture refusee."
+            } catch (e: Exception) {
+                android.util.Log.e("MINO_DROID", "Projection error", e)
+                statusText.text = "ERREUR projection : ${e.message}"
             }
         }
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
 
-        // TOKEN PERMANENT : charge la clé sauvegardée
         accessToken = getOrCreateAccessToken()
 
         statusText = TextView(this).apply {
             textSize = 16f
-            text = "MINO DROID pret. Connecte les appareils au meme Wi-Fi."
+            text = "MINO DROID pret."
             setPadding(20, 20, 20, 12)
         }
 
@@ -91,7 +104,7 @@ class MainActivity : ComponentActivity() {
             text = "Activer le controle tactile"
             setOnClickListener {
                 startActivity(
-                    android.content.Intent(
+                    Intent(
                         android.provider.Settings.ACTION_ACCESSIBILITY_SETTINGS
                     )
                 )
@@ -110,20 +123,18 @@ class MainActivity : ComponentActivity() {
 
         setContentView(layout)
 
-        // Démarrage du serveur avec le token permanent
         try {
             httpServer = MinoHttpServer(8080, accessToken)
             httpServer!!.start()
 
             statusText.text =
-                "Serveur actif sur le port 8080. Consulte l'IP dans les parametres Wi-Fi."
+                "Serveur actif sur le port 8080. Capture non demarree."
 
         } catch (e: Exception) {
             statusText.text = "Erreur serveur : ${e.message}"
         }
     }
 
-    // GENERATION ET SAUVEGARDE DU TOKEN PERMANENT
     private fun getOrCreateAccessToken(): String {
 
         val prefs = getSharedPreferences(
@@ -131,17 +142,12 @@ class MainActivity : ComponentActivity() {
             Context.MODE_PRIVATE
         )
 
-        // Récupération de l'ancien token
-        val savedToken = prefs.getString(
-            "access_token",
-            null
-        )
+        val savedToken = prefs.getString("access_token", null)
 
         if (!savedToken.isNullOrBlank()) {
             return savedToken
         }
 
-        // Création uniquement lors de la première utilisation
         val alphabet = "ABCDEFGHJKLMNPQRSTUVWXYZ23456789"
         val random = SecureRandom()
 
@@ -151,80 +157,94 @@ class MainActivity : ComponentActivity() {
             }
         }
 
-        // Sauvegarde permanente
         val saved = prefs.edit()
             .putString("access_token", newToken)
             .commit()
 
         if (!saved) {
-            throw IllegalStateException(
-                "Impossible de sauvegarder le token MINO DROID."
-            )
+            throw IllegalStateException("Sauvegarde du token impossible.")
         }
 
         return newToken
     }
 
-    // DEMANDE DE CAPTURE
     private fun requestCapture() {
 
-        val manager = getSystemService(
-            Context.MEDIA_PROJECTION_SERVICE
-        ) as MediaProjectionManager
+        try {
+            statusText.text = "Attente de l'autorisation Android..."
 
-        projectionLauncher.launch(
-            manager.createScreenCaptureIntent()
-        )
+            val manager = getSystemService(
+                Context.MEDIA_PROJECTION_SERVICE
+            ) as MediaProjectionManager
+
+            projectionLauncher.launch(
+                manager.createScreenCaptureIntent()
+            )
+
+        } catch (e: Exception) {
+            statusText.text = "Erreur autorisation : ${e.message}"
+        }
     }
 
-    // DEMARRAGE DE LA CAPTURE
     private fun startCapture() {
 
-        val metrics = android.util.DisplayMetrics()
+        try {
+            // Nettoyage d'une ancienne capture
+            virtualDisplay?.release()
+            imageReader?.close()
 
-        @Suppress("DEPRECATION")
-        (getSystemService(Context.WINDOW_SERVICE) as WindowManager)
-            .defaultDisplay.getRealMetrics(metrics)
+            virtualDisplay = null
+            imageReader = null
 
-        val width = 320
-        val height = 240
+            MinoHttpServer.latestFrame = null
+            frameCount = 0
 
-        imageReader = ImageReader.newInstance(
-            width,
-            height,
-            PixelFormat.RGBA_8888,
-            2
-        )
+            val metrics = android.util.DisplayMetrics()
 
-        imageThread = HandlerThread(
-            "MinoFrameCapture"
-        ).also {
-            it.start()
-        }
+            @Suppress("DEPRECATION")
+            (getSystemService(Context.WINDOW_SERVICE) as WindowManager)
+                .defaultDisplay.getRealMetrics(metrics)
 
-        imageHandler = Handler(imageThread!!.looper)
+            val width = 320
+            val height = 240
 
-        imageReader!!.setOnImageAvailableListener({ reader ->
+            imageReader = ImageReader.newInstance(
+                width,
+                height,
+                PixelFormat.RGBA_8888,
+                3
+            )
 
-            var image: Image? = null
-            var paddedBitmap: Bitmap? = null
-            var bitmap: Bitmap? = null
+            imageThread = HandlerThread("MinoFrameCapture").also {
+                it.start()
+            }
 
-            try {
-                image = reader.acquireLatestImage()
+            imageHandler = Handler(imageThread!!.looper)
 
-                if (image != null) {
+            imageReader!!.setOnImageAvailableListener({ reader ->
+
+                var image: Image? = null
+                var paddedBitmap: Bitmap? = null
+                var bitmap: Bitmap? = null
+
+                try {
+                    image = reader.acquireLatestImage()
+
+                    if (image == null) {
+                        return@setOnImageAvailableListener
+                    }
 
                     val plane = image.planes[0]
-                    val buffer: ByteBuffer = plane.buffer
+                    val buffer = plane.buffer
 
                     val pixelStride = plane.pixelStride
                     val rowStride = plane.rowStride
-                    val rowPadding =
-                        rowStride - pixelStride * width
+
+                    val paddedWidth =
+                        rowStride / pixelStride
 
                     paddedBitmap = Bitmap.createBitmap(
-                        width + rowPadding / pixelStride,
+                        paddedWidth,
                         height,
                         Bitmap.Config.ARGB_8888
                     )
@@ -242,68 +262,103 @@ class MainActivity : ComponentActivity() {
 
                     val output = ByteArrayOutputStream()
 
-                    bitmap.compress(
+                    val success = bitmap.compress(
                         Bitmap.CompressFormat.JPEG,
-                        55,
+                        60,
                         output
                     )
 
-                    // Publication de la dernière image
-                    MinoHttpServer.latestFrame =
-                        output.toByteArray()
-                }
-
-            } catch (e: Exception) {
-
-                android.util.Log.e(
-                    "MINO_DROID",
-                    "Erreur capture image",
-                    e
-                )
-
-            } finally {
-
-                bitmap?.recycle()
-                paddedBitmap?.recycle()
-                image?.close()
-            }
-
-        }, imageHandler)
-
-        projection?.registerCallback(
-            object : MediaProjection.Callback() {
-
-                override fun onStop() {
-
-                    runOnUiThread {
-                        statusText.text = "Capture arretee."
+                    if (!success) {
+                        throw IllegalStateException("Compression JPEG echouee")
                     }
 
-                    virtualDisplay?.release()
-                    virtualDisplay = null
-                    MinoHttpServer.latestFrame = null
+                    val jpeg = output.toByteArray()
+
+                    if (jpeg.isNotEmpty()) {
+                        MinoHttpServer.latestFrame = jpeg
+
+                        frameCount++
+
+                        if (frameCount == 1 || frameCount % 30 == 0) {
+                            runOnUiThread {
+                                statusText.text =
+                                    "CAPTURE ACTIVE | Images : $frameCount"
+                            }
+                        }
+                    }
+
+                } catch (e: Exception) {
+                    android.util.Log.e(
+                        "MINO_DROID",
+                        "Erreur reception image",
+                        e
+                    )
+
+                    runOnUiThread {
+                        statusText.text =
+                            "ERREUR IMAGE : ${e.message}"
+                    }
+
+                } finally {
+                    bitmap?.recycle()
+                    paddedBitmap?.recycle()
+                    image?.close()
                 }
 
-            },
-            imageHandler
-        )
+            }, imageHandler)
 
-        virtualDisplay = projection?.createVirtualDisplay(
-            "MINO_DROID",
-            width,
-            height,
-            metrics.densityDpi,
-            DisplayManager.VIRTUAL_DISPLAY_FLAG_AUTO_MIRROR,
-            imageReader!!.surface,
-            null,
-            imageHandler
-        )
+            projection!!.registerCallback(
+                object : MediaProjection.Callback() {
 
-        statusText.text =
-            "Capture active. Serveur local : port 8080."
+                    override fun onStop() {
+                        MinoHttpServer.latestFrame = null
+
+                        virtualDisplay?.release()
+                        virtualDisplay = null
+
+                        runOnUiThread {
+                            statusText.text = "Capture arretee par Android."
+                        }
+                    }
+
+                },
+                imageHandler
+            )
+
+            virtualDisplay = projection!!.createVirtualDisplay(
+                "MINO_DROID",
+                width,
+                height,
+                metrics.densityDpi,
+                DisplayManager.VIRTUAL_DISPLAY_FLAG_AUTO_MIRROR,
+                imageReader!!.surface,
+                null,
+                imageHandler
+            )
+
+            if (virtualDisplay == null) {
+                throw IllegalStateException("VirtualDisplay null")
+            }
+
+            statusText.text =
+                "Ecran virtuel cree. Attente de la premiere image..."
+
+        } catch (e: Exception) {
+
+            android.util.Log.e(
+                "MINO_DROID",
+                "Erreur demarrage capture",
+                e
+            )
+
+            statusText.text =
+                "ERREUR DEMARRAGE : ${e.message}"
+
+            virtualDisplay?.release()
+            virtualDisplay = null
+        }
     }
 
-    // FERMETURE PROPRE
     override fun onDestroy() {
 
         virtualDisplay?.release()
